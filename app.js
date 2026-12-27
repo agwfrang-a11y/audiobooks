@@ -61,7 +61,9 @@ const fits = {
   All: () => true, Started: b => started(b.id), New: b => !progress(b.id).position && !progress(b.id).finished,
   Finished: b => progress(b.id).finished, 'On phone': b => store.saved.has(b.id)
 }
-const favourites = () => books.filter(b => progress(b.id).favourite).sort((a, b) => progress(b.id).lastPlayed - progress(a.id).lastPlayed || inOrder.Title(a, b))
+const favourites = () => books.filter(b => progress(b.id).favourite).sort((a, b) => progress(a.id).finished - progress(b.id).finished || progress(b.id).lastPlayed - progress(a.id).lastPlayed || inOrder.Title(a, b))
+/** The favourite that starts when a book ends: the next one down the list that can be reached. */
+const upNext = now => read('playNext', true) ? favourites().find(b => b.id !== now?.id && !progress(b.id).finished && (store.saved.has(b.id) || (navigator.onLine && plex.connected()))) : undefined
 const onTheGo = () => books.filter(b => started(b.id)).sort((a, b) => progress(b.id).lastPlayed - progress(a.id).lastPlayed)
 
 // The strongest colour of each cover, for its screens.
@@ -103,8 +105,9 @@ const screens = {
   },
 
   favourites: () => {
-    const list = favourites(), away = list.filter(canKeep).filter(b => !store.saved.has(b.id))
+    const list = favourites(), then = upNext(player.book), away = list.filter(canKeep).filter(b => !store.saved.has(b.id))
     return `<header class="library-top"><h1>Favourites</h1></header>
+      ${then ? `<p class="pad soft then">When your book ends, ${esc(then.title)} starts by itself.</p>` : ''}
       ${list.length ? `<div class="pad">${list.map(goingRow).join('')}</div>` : `<p class="pad soft">Open a book and tap the heart to keep it here.</p><div class="pad"><a class="pill first" href="#/library">Open the library</a></div>`}
       ${away.length || fetching ? `<div class="pad"><button class="row strong" data-do="download-favourites">${fetching || `Download ${list.length === away.length ? away.length === 1 ? 'it' : 'them all' : away.length === 1 ? 'the other one' : `the other ${away.length}`} to this phone`}</button></div>` : ''}`
   },
@@ -307,6 +310,7 @@ function live() {
   set($('sleep'), player.sleepAt === null ? 'Off' : clock(player.sleepAt))
   set($('bookmarks'), String(progress(b.id).bookmarks.length))
 }
+p.onEnd(upNext)
 let wasPlaying = '', lastBook = null
 p.onChange(() => {
   const now = `${player.playing}${player.chapters.length}`
@@ -377,6 +381,7 @@ const acts = {
     })
   },
   'chapter-before': () => p.turnChapter(-1), 'chapter-after': () => p.turnChapter(1),
+  'play-next': () => { write('playNext', !read('playNext', true)); acts.settings(); draw() },
   'look-back': () => { write('lookBack', !read('lookBack', true)); acts.settings() },
   toggle: () => p.toggle(), 'skip-back': () => p.skip(-30), 'skip-on': () => p.skip(30), notice: () => player.notice?.act(),
   'open-player': () => go('player'), back: () => history.length > 1 && drawnRoute ? history.back() : go('library'),
@@ -404,7 +409,7 @@ const acts = {
   bookmarks: () => show('Bookmarks', row('Add a bookmark here', 'bookmark', '', true) + progress(player.book.id).bookmarks.map(b => `<div class="mark"><button class="row" data-do="jump" data-at="${b}">${capital(placeText(b, player.chapters))}</button><button class="plain" data-do="unmark" data-id="${b}">Remove</button></div>`).join('')),
   bookmark: () => { p.bookmark(); acts.bookmarks() },
   unmark: x => { store.keep(player.book.id, { bookmarks: progress(player.book.id).bookmarks.filter(b => b !== Number(x)) }); acts.bookmarks(); live() },
-  settings: () => show('Settings', `<p>Plex server: <b>${esc(plex.serverName() ?? 'None')}</b><br>Library: <b>${esc(section?.title ?? 'None')}</b></p>` + row(`Go back a few seconds after a break: ${read('lookBack', true) ? 'On' : 'Off'}`, 'look-back') + row('Look for new books', 'reload') + row('Change library', 'change-library') + row('Sign out', 'ask-sign-out') + `<p class="soft">${copies.copy.savedAt ? `Your places are kept on this phone and in Plex. Last copied to Plex ${new Date(copies.copy.savedAt).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}.` : 'Your places are kept on this phone. They have not been copied to Plex yet.'} Plex keeps them in a playlist called "Audiobooks app (keeps your places)", so please leave that there.</p>`),
+  settings: () => show('Settings', `<p>Plex server: <b>${esc(plex.serverName() ?? 'None')}</b><br>Library: <b>${esc(section?.title ?? 'None')}</b></p>` + row(`Go back 10 seconds after a pause: ${read('lookBack', true) ? 'On' : 'Off'}`, 'look-back') + row(`Start the next favourite when a book ends: ${read('playNext', true) ? 'On' : 'Off'}`, 'play-next') + row('Look for new books', 'reload') + row('Change library', 'change-library') + row('Sign out', 'ask-sign-out') + `<p class="soft">${copies.copy.savedAt ? `Your places are kept on this phone and in Plex. Last copied to Plex ${new Date(copies.copy.savedAt).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}.` : 'Your places are kept on this phone. They have not been copied to Plex yet.'} Plex keeps them in a playlist called "Audiobooks app (keeps your places)", so please leave that there.</p>`),
   reload: () => { sheet.close(); refresh() },
   'change-library': () => { sheet.close(); section = null; begin() },
   'ask-sign-out': () => ask('Sign out of Plex?', 'Your places in books are kept.', 'Sign out', acts['sign-out']),

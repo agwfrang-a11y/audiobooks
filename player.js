@@ -8,11 +8,14 @@ import * as copies from './places.js'
 import { chapterAt, placeText } from './text.js'
 
 const el = document.getElementById('audio')
-const HANDOVER = 0.3, FETCH_AHEAD = 90, BIGGEST_AHEAD = 150e6
+const LOOK_BACK = 10, HANDOVER = 0.3, FETCH_AHEAD = 90, BIGGEST_AHEAD = 150e6
 
 export const player = { book: null, chapters: [], position: 0, playing: false, loading: false, sleepAt: null, notice: null, problem: null }
 let changed = () => {}
 export const onChange = f => { changed = f }
+let follower = () => null
+/** Sets what chooses the book to play once this one ends. */
+export const onEnd = f => { follower = f }
 
 let index = 0            // the file that is open
 let settling = false     // a file is opening or a jump is under way: the clock is not to be trusted
@@ -21,6 +24,7 @@ let ahead = null         // the next file, already fetched
 let blobUrl = null
 let failures = 0, savedAt = 0, reportedAt = 0, lastTick = 0, noticeTimer, stallTimer
 let resumeWhenBack = false
+let chosen = false       // the listener moved to this place while paused, so play starts exactly there
 
 try { navigator.audioSession.type = 'playback' } catch {}
 
@@ -36,9 +40,13 @@ export function prepare(book) {
   player.position = Math.min(progress(book.id).position, Math.max(0, book.duration - 1))
   player.chapters = plex.fileChapters(book)
   player.sleepAt = null
+  chosen = false
   close()
-  plex.chapters(book).then(c => { if (player.book === book) { player.chapters = c; announce() } }).catch(() => {})
+  findChapters(book)
   announce()
+}
+function findChapters(book) {
+  plex.chapters(book).then(c => { if (player.book === book) { player.chapters = c; announce() } }).catch(() => {})
 }
 
 export function refreshNames() { player.chapters = player.chapters.length > 1 ? player.chapters : plex.fileChapters(player.book); announce() }
@@ -65,7 +73,8 @@ export function play() {
   player.playing = true
   lastTick = Date.now()
   if (progress(book.id).finished) { keep(book.id, { finished: false, position: 0 }); player.position = 0; close() }
-  const back = lookBack()
+  const back = chosen ? 0 : lookBack(book, player.position, player.chapters)
+  chosen = false
   if (back) player.position -= back
   if (!el.getAttribute('src')) load(player.position)
   else {
@@ -75,12 +84,8 @@ export function play() {
   announce()
 }
 
-/** After a break, a few seconds are heard again to pick up the thread, but never from an earlier chapter. */
-function lookBack() {
-  const { book, position } = player, { lastPlayed } = progress(book.id), away = Date.now() / 1000 - lastPlayed
-  if (!read('lookBack', true) || !lastPlayed || away < 60) return 0
-  return Math.max(0, Math.min(away < 600 ? 5 : away < 3600 ? 10 : 20, position - chapter().start))
-}
+/** How much to hear again after a pause, to pick up the thread. It never goes into an earlier chapter. */
+const lookBack = (book, position, chapters) => read('lookBack', true) && started(book.id) ? Math.max(0, Math.min(LOOK_BACK, position - chapters[chapterAt(chapters, position)].start)) : 0
 
 export function pause() {
   const was = player.playing
@@ -147,6 +152,7 @@ function close() {
 function move(target) {
   const { book } = player, place = Math.min(Math.max(0, target), Math.max(0, book.duration - 1)), goal = locate(book, place)
   player.position = place
+  chosen = !player.playing
   keep(book.id, { position: place, finished: false, lastPlayed: Date.now() / 1000 })
   if (el.getAttribute('src') && goal.track === index) {
     settling = true
@@ -210,7 +216,9 @@ function next() {
   const { book } = player
   if (index + 1 >= book.tracks.length) {
     // A dropped connection can look like the end of the file.
-    return player.position < book.duration - 30 ? recover() : finished()
+    if (player.position < book.duration - 30) return recover()
+    const then = follow()
+    return then ? carryOn(then) : finished()
   }
   const track = book.tracks[index + 1]
   player.position = startOf(book, index + 1)
@@ -221,10 +229,37 @@ function next() {
   announce()
 }
 
+/** The book that follows this one, and where it starts. A sleep timer that is about to run out comes first. */
+function follow() {
+  if (player.sleepAt !== null && player.sleepAt < 3) return null
+  const book = follower(player.book)
+  if (!book) return null
+  const chapters = read(`chapters.${book.id}`) ?? plex.fileChapters(book), at = Math.min(progress(book.id).position, Math.max(0, book.duration - 1)), place = at - lookBack(book, at, chapters)
+  return { book, chapters, place, ...locate(book, place) }
+}
+/** Goes straight on to another book, in the same breath, so that a locked phone keeps playing. */
+function carryOn({ book, chapters, place, track, offset }) {
+  const old = player.book, file = book.tracks[track]
+  keep(old.id, { finished: true, position: old.duration, lastPlayed: Date.now() / 1000 })
+  player.book = book
+  player.chapters = chapters
+  player.position = place
+  if (ahead?.track === file.id && ahead.blob) put(track, offset, ahead.blob)
+  else if (plex.connected()) put(track, offset, plex.stream(file))
+  else load(place)
+  findChapters(book)
+  notify(`${old.title} has finished. This is your next favourite.`, 'Stop', pause)
+  announce()
+  copies.now(old)
+}
+
 function forgetAhead() { ahead?.stop.abort(); ahead = null }
 /** Fetches the next file before it is needed, so there is no gap for the phone to fall asleep in. */
 async function fetchAhead() {
-  const { book } = player, track = book.tracks[index + 1]
+  const inside = player.book.tracks[index + 1], then = inside ? null : follow()
+  // The last file must not run out either when another book follows.
+  if (!inside) el.loop = Boolean(then)
+  const book = then?.book ?? player.book, track = inside ?? then?.book.tracks[then.track]
   if (!track || ahead?.track === track.id) return
   const mine = ahead = { track: track.id, blob: null, stop: new AbortController() }
   try {
