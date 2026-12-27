@@ -2,7 +2,7 @@
 //
 // An iPhone lets a web page keep playing while it is locked, but not start again once a file has run out.
 // So the next file always takes over just before the last one ends, in the same audio element.
-import { progress, started, keep, startOf, locate, localFile } from './store.js'
+import { progress, started, keep, startOf, locate, localFile, read } from './store.js'
 import * as plex from './plex.js'
 import * as copies from './places.js'
 import { chapterAt, placeText } from './text.js'
@@ -65,9 +65,21 @@ export function play() {
   player.playing = true
   lastTick = Date.now()
   if (progress(book.id).finished) { keep(book.id, { finished: false, position: 0 }); player.position = 0; close() }
+  const back = lookBack()
+  if (back) player.position -= back
   if (!el.getAttribute('src')) load(player.position)
-  else sound()
+  else {
+    if (back) move(player.position)
+    sound()
+  }
   announce()
+}
+
+/** After a break, a few seconds are heard again to pick up the thread, but never from an earlier chapter. */
+function lookBack() {
+  const { book, position } = player, { lastPlayed } = progress(book.id), away = Date.now() / 1000 - lastPlayed
+  if (!read('lookBack', true) || !lastPlayed || away < 60) return 0
+  return Math.max(0, Math.min(away < 600 ? 5 : away < 3600 ? 10 : 20, position - chapter().start))
 }
 
 export function pause() {
@@ -81,6 +93,13 @@ export function pause() {
 }
 
 export const skip = seconds => move(player.position + seconds)
+
+/** To the next chapter, or to the start of this one, and from there to the one before. */
+export function turnChapter(by) {
+  const { chapters, position } = player, here = chapterAt(chapters, position)
+  const to = by > 0 ? here + 1 : position - chapters[here].start > 4 ? here : here - 1
+  if (to < chapters.length) jump(chapters[Math.max(0, to)].start)
+}
 
 /** A jump the listener may want to take back. */
 export function jump(target) {

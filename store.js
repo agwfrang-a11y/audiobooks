@@ -19,7 +19,7 @@ const records = read('progress', {})
 let kept = () => {}
 export const onKeep = f => { kept = f }
 export const places = () => records
-const blank = { position: 0, finished: false, lastPlayed: 0, speed: 1, bookmarks: [] }
+const blank = { position: 0, finished: false, lastPlayed: 0, speed: 1, bookmarks: [], favourite: false }
 export const progress = id => ({ ...blank, ...records[id] })
 export const started = id => { const p = progress(id); return p.position > 0 && !p.finished }
 export function keep(id, change) {

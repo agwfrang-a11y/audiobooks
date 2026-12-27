@@ -10,15 +10,15 @@ const age = p => p.changed ?? p.lastPlayed ?? 0
 const pack = all => {
   let text = 'v1'
   for (const [id, p] of Object.entries(all).sort((a, b) => age(b[1]) - age(a[1]))) {
-    const one = '*' + [id, +p.position.toFixed(1), p.finished ? 1 : 0, Math.round(age(p)), Math.round(p.lastPlayed ?? 0), p.speed ?? 1, (p.bookmarks ?? []).map(b => +b.toFixed(1)).join('-')].join('_')
+    const one = '*' + [id, +p.position.toFixed(1), p.finished ? 1 : 0, Math.round(age(p)), Math.round(p.lastPlayed ?? 0), p.speed ?? 1, (p.bookmarks ?? []).map(b => +b.toFixed(1)).join('-'), p.favourite ? 1 : 0].join('_')
     if (text.length + one.length > ROOM) break
     text += one
   }
   return text
 }
 const unpack = text => Object.fromEntries((text.startsWith('v1*') ? text.slice(3).split('*') : []).map(one => {
-  const [id, position, finished, changed, lastPlayed, speed, marks] = one.split('_')
-  return [id, { position: +position, finished: finished === '1', changed: +changed, lastPlayed: +lastPlayed, speed: +speed || 1, bookmarks: marks ? marks.split('-').map(Number) : [] }]
+  const [id, position, finished, changed, lastPlayed, speed, marks, favourite] = one.split('_')
+  return [id, { position: +position, finished: finished === '1', changed: +changed, lastPlayed: +lastPlayed, speed: +speed || 1, bookmarks: marks ? marks.split('-').map(Number) : [], favourite: favourite === '1' }]
 }).filter(([, p]) => Number.isFinite(p.position)))
 
 /** The newer record of each book wins. A phone that has only just been set up must not outrank what Plex remembers. */

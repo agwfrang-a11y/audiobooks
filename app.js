@@ -25,6 +25,8 @@ const icons = {
   settings: '<path d="M4 7h9M18 7h2M4 17h2M11 17h9" class="line"/><circle cx="15.5" cy="7" r="2.5" class="line"/><circle cx="8.5" cy="17" r="2.5" class="line"/>',
   listening: '<path d="M4 15v-3a8 8 0 0 1 16 0v3" class="line"/><rect x="2.5" y="13.5" width="5" height="7.5" rx="2"/><rect x="16.5" y="13.5" width="5" height="7.5" rx="2"/>',
   library: '<rect x="3" y="4" width="4.5" height="16" rx="1"/><rect x="9" y="4" width="4.5" height="16" rx="1"/><rect x="16" y="4.3" width="4.5" height="16" rx="1" transform="rotate(-12 18 12)"/>',
+  heart: '<path d="M12 20.300C5.500 15.800 3 12.400 3 8.900A4.900 4.900 0 0 1 12 6.200a4.900 4.900 0 0 1 9 2.700c0 3.500-2.500 6.900-9 11.400z" class="line"/>',
+  before: '<path d="M6 5v14M19 5.500 10 12l9 6.500z" class="line"/>', after: '<path d="M18 5v14M5 5.500 14 12l-9 6.500z" class="line"/>',
   out: '<path d="M7 17 17 7M9 7h8v8" class="line"/>'
 }
 const icon = name => `<svg viewBox="0 0 24 24" aria-hidden="true">${icons[name]}</svg>`
@@ -43,6 +45,8 @@ const share = b => progress(b.id).finished ? 1 : b.duration ? p.placeIn(b) / b.d
 const line = (b, fill) => `<span class="line-track"><span style="width:${Math.min(100, share(b) * 100)}%;background:${fill}"></span></span>`
 const status = b => progress(b.id).finished ? 'Finished' : p.placeIn(b) > 0 ? `${long(left(b))} left` : long(b.duration)
 const format = b => `${b.tracks[0].ext.toUpperCase()}, ${b.tracks.length === 1 ? 'one file' : `${b.tracks.length} files`}`
+const heart = b => `<button class="heart" data-do="favourite" data-id="${b.id}" aria-label="Favourite" aria-pressed="${progress(b.id).favourite}">${icon('heart')}</button>`
+const goingRow = b => `<div class="going"><a href="#/book/${b.id}">${cover(b)}<span><b>${esc(b.title)}</b><small>${status(b)}</small>${share(b) ? line(b, color(b)) : ''}</span></a><button class="round" style="background:${color(b)}" data-do="start" data-id="${b.id}" aria-label="Play ${esc(b.title)}">${icon('play')}</button></div>`
 const chapterLine = () => {
   const c = p.chapter(), n = player.chapters.length
   if (n < 2) return player.book.author
@@ -57,6 +61,7 @@ const fits = {
   All: () => true, Started: b => started(b.id), New: b => !progress(b.id).position && !progress(b.id).finished,
   Finished: b => progress(b.id).finished, 'On phone': b => store.saved.has(b.id)
 }
+const favourites = () => books.filter(b => progress(b.id).favourite).sort((a, b) => progress(b.id).lastPlayed - progress(a.id).lastPlayed || inOrder.Title(a, b))
 const onTheGo = () => books.filter(b => started(b.id)).sort((a, b) => progress(b.id).lastPlayed - progress(a.id).lastPlayed)
 
 // The strongest colour of each cover, for its screens.
@@ -92,9 +97,16 @@ const screens = {
         ${line(b, '#fff')}
         <button class="big" style="color:${color(b)}" data-do="toggle"></button>
       </div>
-      ${going.length ? `<section><h2>Also on the go</h2>${going.slice(0, 8).map(x => `<div class="going"><a href="#/book/${x.id}">${cover(x)}<span><b>${esc(x.title)}</b><small>${status(x)}</small>${line(x, color(x))}</span></a><button class="round" style="background:${color(x)}" data-do="start" data-id="${x.id}" aria-label="Carry on with ${esc(x.title)}">${icon('play')}</button></div>`).join('')}</section>` : ''}
+      ${going.length ? `<section><h2>Also on the go</h2>${going.slice(0, 8).map(goingRow).join('')}</section>` : ''}
       ${fresh.length ? `<section class="fresh"><header><h2>Not started yet</h2><a href="#/library">See all</a></header><div class="shelf">${fresh.slice(0, 20).map(x => `<a href="#/book/${x.id}" aria-label="${esc(x.title)}">${cover(x)}</a>`).join('')}</div></section>` : ''}
       ${message ? `<p class="soft pad">${esc(message)}</p>` : ''}${signInButton()}`
+  },
+
+  favourites: () => {
+    const list = favourites(), away = list.filter(canKeep).filter(b => !store.saved.has(b.id))
+    return `<header class="library-top"><h1>Favourites</h1></header>
+      ${list.length ? `<div class="pad">${list.map(goingRow).join('')}</div>` : `<p class="pad soft">Open a book and tap the heart to keep it here.</p><div class="pad"><a class="pill first" href="#/library">Open the library</a></div>`}
+      ${away.length || fetching ? `<div class="pad"><button class="row strong" data-do="download-favourites">${fetching || `Download ${list.length === away.length ? away.length === 1 ? 'it' : 'them all' : away.length === 1 ? 'the other one' : `the other ${away.length}`} to this phone`}</button></div>` : ''}`
   },
 
   library: () => `<header class="library-top"><h1>Library</h1>
@@ -111,10 +123,10 @@ const screens = {
     const text = b.summary || extra.summary || '', chapters = known[id] ?? plex.fileChapters(b), here = chapterAt(chapters, p.placeIn(b)), year = b.year ?? extra.year
     const fact = (name, value) => value ? `<div><dt>${name}</dt><dd>${esc(value)}</dd></div>` : ''
     return `<div class="tinted book-top" style="background:${color(b)}">
-        <button class="nav" data-do="back">${icon('back')}Back</button>
+        <header><button class="nav" data-do="back">${icon('back')}Back</button>${heart(b)}</header>
         <div class="now">${cover(b, 'shadow')}<span><b class="title">${esc(b.title)}</b><span>${esc(b.author)}</span><span>${long(b.duration)}</span></span></div>
         <div class="acts"><button class="big" style="color:${color(b)}" data-do="listen" data-id="${id}">${prog.finished ? 'Listen again' : prog.position > 0 ? 'Carry on' : 'Start listening'}</button>
-        ${b.tracks.some(t => t.convert) ? '' : `<button class="outline" data-do="download" data-id="${id}">${d ? `${Math.floor(d.share * 100)}%` : store.saved.has(id) ? 'On phone' : store.failed.has(id) ? 'Try again' : 'Download'}</button>`}</div>
+        ${!canKeep(b) ? '' : `<button class="outline" data-do="download" data-id="${id}">${d ? `${Math.floor(d.share * 100)}%` : store.saved.has(id) ? 'On phone' : store.failed.has(id) ? 'Try again' : 'Download'}</button>`}</div>
       </div>
       <div class="details">
         ${text ? `<p class="about ${wholeText ? '' : 'short'}">${esc(text)}</p>${text.length > 220 ? `<button class="plain" data-do="more">${wholeText ? 'Show less' : 'Read more'}</button>` : ''}` : ''}
@@ -128,6 +140,9 @@ const screens = {
   }
 }
 const known = {}
+// Files that Plex converts as they play can't be kept on the phone.
+const canKeep = b => !b.tracks.some(t => t.convert)
+let fetching = ''
 const doubts = () => titles.doubtful(books, read('titlesFine', []))
 let fixing = []
 screens.titles = id => {
@@ -236,19 +251,19 @@ function draw() {
       if (here === drawnRoute && shelfAt) page.querySelector('.shelf').scrollLeft = shelfAt
     }
   }
-  const b = player.book, tab = name === 'library' || name === 'book' || name === 'titles' ? 'library' : ''
+  const b = player.book, tab = name === 'library' || name === 'book' || name === 'titles' ? 'library' : name === 'favourites' ? name : ''
   if (name !== 'player') {
     bar.innerHTML = `${b && name ? `<div class="mini" style="background:${color(b)}"><button data-do="open-player">${cover(b)}<span><b>${esc(b.title)}</b><span class="chapter-line"></span></span></button><button class="round white" style="color:${color(b)}" data-do="toggle"></button></div>` : ''}
-      <nav><a href="#/"${tab ? '' : ' aria-current="page"'}>${icon('listening')}Listening</a><a href="#/library"${tab ? ' aria-current="page"' : ''}>${icon('library')}Library</a></nav>`
+      <nav><a href="#/"${tab ? '' : ' aria-current="page"'}>${icon('listening')}Listening</a><a href="#/favourites"${tab === 'favourites' ? ' aria-current="page"' : ''}>${icon('heart')}Favourites</a><a href="#/library"${tab === 'library' ? ' aria-current="page"' : ''}>${icon('library')}Library</a></nav>`
   }
   const big = $('player')
   big.hidden = !(name === 'player' && b)
   if (!big.hidden && big.dataset.key !== `${b.id}${color(b)}${player.chapters.length}${plex.connected()}`) {
     big.dataset.key = `${b.id}${color(b)}${player.chapters.length}${plex.connected()}`
     big.style.background = color(b)
-    big.innerHTML = `<header><button class="nav" data-do="back">${icon('down')}Books</button>${player.chapters.length > 1 ? '<button class="nav" data-do="chapters">Chapters</button>' : ''}</header>
+    big.innerHTML = `<header><button class="nav" data-do="back">${icon('down')}Books</button>${heart(b)}${player.chapters.length > 1 ? '<button class="nav" data-do="chapters">Chapters</button>' : '<span class="nav"></span>'}</header>
       <div class="art">${cover(b, 'shadow')}</div>
-      <div class="names"><b class="title">${esc(b.title)}</b><span class="chapter-line"></span></div>
+      <div class="names"><b class="title">${esc(b.title)}</b><span class="chapter-line"></span>${player.chapters.length > 1 ? `<button data-do="chapter-before" aria-label="Previous chapter">${icon('before')}</button><button data-do="chapter-after" aria-label="Next chapter">${icon('after')}</button>` : ''}</div>
       <div class="scrub"><input type="range" min="0" step="1" aria-label="Place in this chapter"><div><span id="elapsed"></span><b><span class="left"></span> left in book</b><span id="remaining"></span></div></div>
       <div class="controls"><button class="skip" data-do="skip-back" aria-label="Back 30 seconds">${turn(false)}</button><button class="round white main" style="color:${color(b)}" data-do="toggle"></button><button class="skip" data-do="skip-on" aria-label="Forward 30 seconds">${turn(true)}</button></div>
       <div class="tools"><button data-do="speed">Speed<b id="speed"></b></button><button data-do="sleep">Sleep<b id="sleep"></b></button><button data-do="bookmarks">Bookmarks<b id="bookmarks"></b></button></div>`
@@ -338,6 +353,31 @@ const acts = {
     el.disabled = false
     el.textContent = rest ? `${rest} still need a title` : 'All saved'
   },
+  favourite: id => {
+    const on = !progress(id).favourite
+    store.keep(id, { favourite: on })
+    document.querySelectorAll(`.heart[data-id="${id}"]`).forEach(x => x.setAttribute('aria-pressed', on))
+    copies.now(find(id))
+  },
+  'download-favourites': () => {
+    if (fetching) return
+    const list = favourites().filter(b => canKeep(b) && !store.saved.has(b.id)), size = list.reduce((sum, b) => sum + b.tracks.reduce((n, t) => n + (t.size || 0), 0), 0) / 1e9
+    ask('Download your favourites?', `${size >= 0.1 ? `They take about ${size.toFixed(1)} GB. ` : ''}They will play with no signal. Keep the app open until they are done.`, 'Download', async () => {
+      for (const [i, b] of list.entries()) {
+        const say = () => {
+          fetching = `Downloading ${i + 1} of ${list.length}, ${Math.floor((store.active.get(b.id)?.share ?? 1) * 100)}%`
+          const x = page.querySelector('[data-do=download-favourites]')
+          if (x) x.textContent = fetching
+        }
+        if (!store.saved.has(b.id)) await store.download(b, plex.fileAddress, say)
+      }
+      fetching = ''
+      draw()
+      if (list.some(b => store.failed.has(b.id))) ask('Some books did not download', 'Check that your PC is on, then try again. What has already arrived is kept.', 'Try again', acts['download-favourites'])
+    })
+  },
+  'chapter-before': () => p.turnChapter(-1), 'chapter-after': () => p.turnChapter(1),
+  'look-back': () => { write('lookBack', !read('lookBack', true)); acts.settings() },
   toggle: () => p.toggle(), 'skip-back': () => p.skip(-30), 'skip-on': () => p.skip(30), notice: () => player.notice?.act(),
   'open-player': () => go('player'), back: () => history.length > 1 && drawnRoute ? history.back() : go('library'),
   start: id => { p.start(find(id)); go('player') }, listen: id => { p.start(find(id)); go('player') },
@@ -364,7 +404,7 @@ const acts = {
   bookmarks: () => show('Bookmarks', row('Add a bookmark here', 'bookmark', '', true) + progress(player.book.id).bookmarks.map(b => `<div class="mark"><button class="row" data-do="jump" data-at="${b}">${capital(placeText(b, player.chapters))}</button><button class="plain" data-do="unmark" data-id="${b}">Remove</button></div>`).join('')),
   bookmark: () => { p.bookmark(); acts.bookmarks() },
   unmark: x => { store.keep(player.book.id, { bookmarks: progress(player.book.id).bookmarks.filter(b => b !== Number(x)) }); acts.bookmarks(); live() },
-  settings: () => show('Settings', `<p>Plex server: <b>${esc(plex.serverName() ?? 'None')}</b><br>Library: <b>${esc(section?.title ?? 'None')}</b></p>` + row('Look for new books', 'reload') + row('Change library', 'change-library') + row('Sign out', 'ask-sign-out') + `<p class="soft">${copies.copy.savedAt ? `Your places are kept on this phone and in Plex. Last copied to Plex ${new Date(copies.copy.savedAt).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}.` : 'Your places are kept on this phone. They have not been copied to Plex yet.'} Plex keeps them in a playlist called "Audiobooks app (keeps your places)", so please leave that there.</p>`),
+  settings: () => show('Settings', `<p>Plex server: <b>${esc(plex.serverName() ?? 'None')}</b><br>Library: <b>${esc(section?.title ?? 'None')}</b></p>` + row(`Go back a few seconds after a break: ${read('lookBack', true) ? 'On' : 'Off'}`, 'look-back') + row('Look for new books', 'reload') + row('Change library', 'change-library') + row('Sign out', 'ask-sign-out') + `<p class="soft">${copies.copy.savedAt ? `Your places are kept on this phone and in Plex. Last copied to Plex ${new Date(copies.copy.savedAt).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}.` : 'Your places are kept on this phone. They have not been copied to Plex yet.'} Plex keeps them in a playlist called "Audiobooks app (keeps your places)", so please leave that there.</p>`),
   reload: () => { sheet.close(); refresh() },
   'change-library': () => { sheet.close(); section = null; begin() },
   'ask-sign-out': () => ask('Sign out of Plex?', 'Your places in books are kept.', 'Sign out', acts['sign-out']),
