@@ -57,13 +57,16 @@ const fits = {
 const onTheGo = () => books.filter(b => started(b.id)).sort((a, b) => progress(b.id).lastPlayed - progress(a.id).lastPlayed)
 
 // The strongest colour of each cover, for its screens.
-document.addEventListener('load', e => {
+document.addEventListener('load', async e => {
   const id = e.target.dataset?.color
   if (!id || colors[id]) return
   const c = Object.assign(document.createElement('canvas'), { width: 32, height: 32 }).getContext('2d')
   try {
+    await e.target.decode()
     c.drawImage(e.target, 0, 0, 32, 32)
-    colors[id] = leadingColor(c.getImageData(0, 0, 32, 32).data)
+    const found = leadingColor(c.getImageData(0, 0, 32, 32).data)
+    if (!found) return
+    colors[id] = found
     write('colors', colors)
     draw()
   } catch {}
