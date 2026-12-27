@@ -58,18 +58,18 @@ const onTheGo = () => books.filter(b => started(b.id)).sort((a, b) => progress(b
 
 // The strongest colour of each cover, for its screens.
 document.addEventListener('load', async e => {
-  const id = e.target.dataset?.color
+  const img = e.target, id = img.dataset?.color
   if (!id || colors[id]) return
   const c = Object.assign(document.createElement('canvas'), { width: 32, height: 32 }).getContext('2d')
   try {
-    await e.target.decode()
-    c.drawImage(e.target, 0, 0, 32, 32)
+    await img.decode().catch(() => {})
+    c.drawImage(img, 0, 0, 32, 32)
     const found = leadingColor(c.getImageData(0, 0, 32, 32).data)
-    if (!found) return
+    if (!found || colors[id]) return
     colors[id] = found
     write('colors', colors)
     draw()
-  } catch {}
+  } catch (error) { console.warn('No colour from a cover', error) }
 }, true)
 document.addEventListener('error', e => { if (e.target.dataset?.color) e.target.remove() }, true)
 
