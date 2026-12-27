@@ -2,6 +2,7 @@
 import * as store from './store.js'
 import * as plex from './plex.js'
 import * as p from './player.js'
+import * as copies from './places.js'
 import { clock, long, capital, chapterAt, placeText, fallbackColor, leadingColor, css } from './text.js'
 
 const { player } = p, { progress, started, read, write } = store
@@ -9,6 +10,7 @@ const $ = id => document.getElementById(id)
 const page = $('page'), bar = $('bar'), sheet = $('sheet')
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`)
 
+let signInAgain = false
 let books = read('books', []), section = read('section'), message = null, setup = null, busy = false
 let view = { filter: 'All', sort: 'Title', rows: false, ...read('view', {}) }, search = '', wholeText = false
 const colors = read('colors', {})
@@ -91,7 +93,7 @@ const screens = {
       </div>
       ${going.length ? `<section><h2>Also on the go</h2>${going.slice(0, 8).map(x => `<div class="going"><a href="#/book/${x.id}">${cover(x)}<span><b>${esc(x.title)}</b><small>${status(x)}</small>${line(x, color(x))}</span></a><button class="round" style="background:${color(x)}" data-do="start" data-id="${x.id}" aria-label="Carry on with ${esc(x.title)}">${icon('play')}</button></div>`).join('')}</section>` : ''}
       ${fresh.length ? `<section class="fresh"><header><h2>Not started yet</h2><a href="#/library">See all</a></header><div class="shelf">${fresh.slice(0, 20).map(x => `<a href="#/book/${x.id}" aria-label="${esc(x.title)}">${cover(x)}</a>`).join('')}</div></section>` : ''}
-      ${message ? `<p class="soft pad">${esc(message)}</p>` : ''}`
+      ${message ? `<p class="soft pad">${esc(message)}</p>` : ''}${signInButton()}`
   },
 
   library: () => `<header class="library-top"><h1>Library</h1>
@@ -99,7 +101,7 @@ const screens = {
       <button class="square" data-do="settings" aria-label="Settings">${icon('settings')}</button></header>
     <div class="pad"><input id="search" type="search" placeholder="Find a title or author" aria-label="Find a title or author" autocomplete="off" autocorrect="off" enterkeyhint="search" value="${esc(search)}"></div>
     <div class="filters">${Object.keys(fits).map(f => `<button data-do="filter" data-id="${f}" aria-pressed="${f === view.filter}">${f}</button>`).join('')}</div>
-    <div id="shelf">${shelf()}</div>`,
+    ${signInButton()}<div id="shelf">${shelf()}</div>`,
 
   book: id => {
     const b = find(id)
@@ -124,6 +126,7 @@ const screens = {
   }
 }
 const known = {}
+const signInButton = () => signInAgain ? '<div class="pad"><button class="row strong" data-do="sign-in-again">Sign in to Plex again</button></div>' : ''
 const chapterRow = (c, i, here, act, id = '') => `<button class="chapter${here ? ' here' : ''}" data-do="${act}" data-id="${id}" data-at="${c.start}"><span>${i + 1}</span><span>${esc(c.title)}</span><span>${here ? 'You are here' : clock(c.end - c.start)}</span></button>`
 
 function shelf() {
@@ -276,11 +279,12 @@ const acts = {
   bookmarks: () => show('Bookmarks', row('Add a bookmark here', 'bookmark', '', true) + progress(player.book.id).bookmarks.map(b => `<div class="mark"><button class="row" data-do="jump" data-at="${b}">${capital(placeText(b, player.chapters))}</button><button class="plain" data-do="unmark" data-id="${b}">Remove</button></div>`).join('')),
   bookmark: () => { p.bookmark(); acts.bookmarks() },
   unmark: x => { store.keep(player.book.id, { bookmarks: progress(player.book.id).bookmarks.filter(b => b !== Number(x)) }); acts.bookmarks(); live() },
-  settings: () => show('Settings', `<p>Plex server: <b>${esc(plex.serverName() ?? 'None')}</b><br>Library: <b>${esc(section?.title ?? 'None')}</b></p>` + row('Look for new books', 'reload') + row('Change library', 'change-library') + row('Sign out', 'ask-sign-out') + '<p class="soft">Your places in books are kept on this phone. Deleting the app from the Home Screen deletes them.</p>'),
+  settings: () => show('Settings', `<p>Plex server: <b>${esc(plex.serverName() ?? 'None')}</b><br>Library: <b>${esc(section?.title ?? 'None')}</b></p>` + row('Look for new books', 'reload') + row('Change library', 'change-library') + row('Sign out', 'ask-sign-out') + `<p class="soft">${copies.copy.savedAt ? `Your places are kept on this phone and in Plex. Last copied to Plex ${new Date(copies.copy.savedAt).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}.` : 'Your places are kept on this phone. They have not been copied to Plex yet.'} Plex keeps them in a playlist called "Audiobooks app (keeps your places)", so please leave that there.</p>`),
   reload: () => { sheet.close(); refresh() },
   'change-library': () => { sheet.close(); section = null; begin() },
-  'ask-sign-out': () => ask('Sign out of Plex?', 'Your places in books stay on this phone.', 'Sign out', acts['sign-out']),
-  'sign-out': () => { if (player.playing) p.pause(); plex.signOut(); books = []; section = null; player.book = null; message = null; go(''); begin() },
+  'ask-sign-out': () => ask('Sign out of Plex?', 'Your places in books are kept.', 'Sign out', acts['sign-out']),
+  'sign-in-again': () => { plex.forgetKey(); signInAgain = false; begin() },
+  'sign-out': async () => { if (player.playing) p.pause(); if (books.length) await Promise.race([copies.sync(books[0]), new Promise(r => setTimeout(r, 4000))]); p.clear(); plex.signOut(); books = []; section = null; player.book = null; message = null; go(''); begin() },
   'sign-in': () => { setup.waiting = true; setTimeout(draw, 500); watchPin() },
   server: i => { plex.chooseServer(setup.list[i]); begin() },
   library: i => chooseLibrary(setup.list[i]),
@@ -336,7 +340,7 @@ async function watchPin() {
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return
   if (setup?.waiting) watchPin()
-  else if (!setup) live()
+  else if (!setup) { live(); if (books.length && !player.playing && !busy) syncPlaces() }
 })
 
 /** Carries on setting up from whatever has not been done yet. */
@@ -354,7 +358,7 @@ async function begin() {
       if (setup.waiting) watchPin()
       return
     }
-    if (section) { setup = null; draw(); return refresh() }
+    if (section && plex.serverName()) { setup = null; draw(); return refresh() }
     step('wait')
     if (!plex.serverName()) {
       const list = await plex.servers()
@@ -387,15 +391,23 @@ async function refresh() {
   try {
     books = await plex.library(section.key)
     write('books', books)
+    if (books.length) await syncPlaces()
     store.adoptPlexPlaces(books)
     message = null
+    signInAgain = false
   } catch (e) {
     if (e.kind === 'notAllowed') { busy = false; return stopped(e) }
-    message = e.kind === 'signedOut' || !books.length ? e.message : "Can't reach your PC. Books on this phone still play."
+    signInAgain = e.kind === 'signedOut'
+    message = signInAgain || !books.length ? e.message : "Can't reach your PC. Books on this phone still play."
   }
   busy = false
   settle()
 }
+/** Matches places with the copy in Plex, and moves a waiting book to a newer one. */
+const syncPlaces = () => copies.sync(books[0], moved => {
+  if (player.book && !player.playing && moved.includes(player.book.id)) p.prepare(player.book)
+  draw()
+})
 /** Gives the player a book to show, and the pages the newest list. */
 function settle() {
   if (player.book) player.book = find(player.book.id) ?? player.book
@@ -407,4 +419,6 @@ function settle() {
 if (route()[0] === 'player') history.replaceState(null, '', '#/')
 if (section && books.length) settle()
 begin()
+// Asks the iPhone not to clear this app's storage when it wants room.
+navigator.storage?.persist?.().catch(() => {})
 navigator.serviceWorker?.register('sw.js').catch(() => {})

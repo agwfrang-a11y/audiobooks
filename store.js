@@ -1,24 +1,42 @@
 // What stays on the phone: places in books, settings, and downloaded files.
 const prefix = 'audiobooks.'
 export const read = (name, or = null) => { try { return JSON.parse(localStorage.getItem(prefix + name)) ?? or } catch { return or } }
-export const write = (name, value) => { try { localStorage.setItem(prefix + name, JSON.stringify(value)) } catch (e) { console.error('Could not save', name, e) } }
+// Copies of things that Plex can send again. They make way when the phone gives this app no more room.
+const spare = name => /^(books|info|colors|chapters\..*)$/.test(name)
+export function write(name, value) {
+  const text = JSON.stringify(value)
+  try { localStorage.setItem(prefix + name, text) } catch (e) {
+    console.warn('No room to save', name, e)
+    if (spare(name)) return
+    for (const key of Object.keys(localStorage)) if (key.startsWith(prefix) && spare(key.slice(prefix.length))) localStorage.removeItem(key)
+    try { localStorage.setItem(prefix + name, text) } catch (e) { console.error('Could not save', name, e) }
+  }
+}
 export const forget = name => localStorage.removeItem(prefix + name)
 
 // A book's record is only ever changed by that book, so playing something else cannot lose it.
-const places = read('progress', {})
+const records = read('progress', {})
+let kept = () => {}
+export const onKeep = f => { kept = f }
+export const places = () => records
 const blank = { position: 0, finished: false, lastPlayed: 0, speed: 1, bookmarks: [] }
-export const progress = id => ({ ...blank, ...places[id] })
+export const progress = id => ({ ...blank, ...records[id] })
 export const started = id => { const p = progress(id); return p.position > 0 && !p.finished }
 export function keep(id, change) {
-  places[id] = { ...progress(id), ...change }
-  write('progress', places)
+  take(id, { ...progress(id), changed: Date.now() / 1000, ...change })
+  kept()
+}
+/** Puts in a whole record that came from somewhere else. */
+export function take(id, record) {
+  records[id] = record
+  write('progress', records)
 }
 /** Books started in another app begin from Plex's place, which never replaces one kept here. */
 export function adoptPlexPlaces(books) {
   for (const book of books) {
-    if (places[book.id]) continue
+    if (records[book.id]) continue
     const last = book.tracks.filter(t => t.plexOffset > 0).sort((a, b) => b.plexViewedAt - a.plexViewedAt)[0]
-    if (last) keep(book.id, { position: startOf(book, book.tracks.indexOf(last)) + last.plexOffset, lastPlayed: last.plexViewedAt })
+    if (last) keep(book.id, { position: startOf(book, book.tracks.indexOf(last)) + last.plexOffset, lastPlayed: last.plexViewedAt, changed: last.plexViewedAt })
   }
 }
 

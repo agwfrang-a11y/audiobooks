@@ -21,7 +21,7 @@ export const serverName = () => fixed ? 'Test server' : server?.name
 async function ask(address, query = {}, options = {}) {
   const { wait = 30, ...rest } = options
   const answer = await fetch(`${address}?${new URLSearchParams(query)}`, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(wait * 1000), ...rest })
-  if (answer.status === 401) throw new Problem('signedOut', 'Plex has signed this app out. Sign out in Settings, then sign in again. Your places are kept.')
+  if (answer.status === 401) throw new Problem('signedOut', 'Plex needs you to sign in again. Your places are kept.')
   if (!answer.ok) throw new Problem('answer', `Plex answered with error ${answer.status}.`)
   return answer.json()
 }
@@ -76,11 +76,16 @@ function found(address) { base = lastBase = address; write('base', address) }
 export const connected = () => Boolean(base)
 const at = (path, query = {}) => `${base ?? lastBase}${path}?${new URLSearchParams({ ...query, 'X-Plex-Token': key ?? '', ...me })}`
 
-async function get(path, query = {}) {
+async function get(path, query = {}, options = {}, again = false) {
   if (!base) await connect()
   try {
-    return (await ask(base + path, { ...query, 'X-Plex-Token': key, ...me })).MediaContainer
+    return (await ask(base + path, { ...query, 'X-Plex-Token': key, ...me }, options)).MediaContainer
   } catch (e) {
+    if (e.kind === 'signedOut' && !again && !fixed) {
+      // Plex may only have changed the key to this one server. The account's own key can fetch the new one.
+      const now = (await servers()).find(s => s.clientIdentifier === server?.clientIdentifier)
+      if (now) { chooseServer(now); return get(path, query, options, true) }
+    }
     if (e instanceof Problem) throw e
     // Plex refuses to be read by web pages it does not know. A blind request tells that apart from a PC that is off.
     const alive = await fetch(`${base}/identity`, { mode: 'no-cors', signal: AbortSignal.timeout(6000) }).then(() => true, () => false)
@@ -149,6 +154,21 @@ export async function chapters(book) {
   write(`chapters.${book.id}`, all)
   return all
 }
+
+// A playlist whose description holds text for this app.
+export const notes = async title => ((await get('/playlists', { playlistType: 'audio' })).Metadata ?? []).filter(p => p.title === title)
+  .sort((a, b) => a.addedAt - b.addedAt).map(p => ({ id: p.ratingKey, text: p.summary ?? '' }))
+export async function newNote(title, track) {
+  const { machineIdentifier } = await get('/identity')
+  const made = await get('/playlists', { type: 'audio', title, smart: 0, uri: `server://${machineIdentifier}/com.plexapp.plugins.library/library/metadata/${track.id}` }, { method: 'POST' })
+  return made.Metadata[0].ratingKey
+}
+export async function writeNote(id, text, leaving = false) {
+  const answer = await fetch(at(`/playlists/${id}`, { summary: text }), { method: 'PUT', keepalive: leaving, signal: leaving ? undefined : AbortSignal.timeout(20000) })
+  if (!answer.ok) throw new Problem('answer', `Plex answered with error ${answer.status}.`)
+}
+/** Forgets only the key, so that signing in again carries on as before. */
+export function forgetKey() { forget('token'); account = null }
 
 export const cover = book => book.thumb && (base ?? lastBase) ? at('/photo/:/transcode', { url: book.thumb, width: 800, height: 800, minSize: 1, upscale: 1 }) : null
 export const fileAddress = track => at(track.key)

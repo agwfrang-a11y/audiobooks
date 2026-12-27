@@ -4,6 +4,7 @@
 // So the next file always takes over just before the last one ends, in the same audio element.
 import { progress, started, keep, startOf, locate, localFile } from './store.js'
 import * as plex from './plex.js'
+import * as copies from './places.js'
 import { chapterAt, placeText } from './text.js'
 
 const el = document.getElementById('audio')
@@ -39,6 +40,9 @@ export function prepare(book) {
   plex.chapters(book).then(c => { if (player.book === book) { player.chapters = c; announce() } }).catch(() => {})
   announce()
 }
+
+/** Leaves no book open, as after signing out. */
+export function clear() { close(); player.book = null; player.playing = false; player.position = 0 }
 
 export function start(book) {
   if (player.book?.id === book.id) { if (!player.playing) play(); return }
@@ -125,6 +129,8 @@ function move(target) {
   keep(book.id, { position: place, finished: false, lastPlayed: Date.now() / 1000 })
   if (el.getAttribute('src') && goal.track === index) {
     settling = true
+    wanted = goal.offset
+    tries = 0
     el.currentTime = goal.offset
   } else if (el.getAttribute('src') || player.playing) load(place)
   announce()
@@ -159,12 +165,13 @@ function put(track, offset, what) {
   el.loop = track < player.book.tracks.length - 1
   if (offset > 0.5) el.currentTime = offset
   wanted = offset
+  tries = 0
   pace()
   if (player.playing) sound()
   else el.load()
   if (old) URL.revokeObjectURL(old)
 }
-let wanted = 0
+let wanted = null, tries = 0   // where the open file should be, until it gets there
 
 function pace() {
   el.preservesPitch = true
@@ -180,7 +187,10 @@ function sound() {
 
 function next() {
   const { book } = player
-  if (index + 1 >= book.tracks.length) return finished()
+  if (index + 1 >= book.tracks.length) {
+    // A dropped connection can look like the end of the file.
+    return player.position < book.duration - 30 ? recover() : finished()
+  }
   const track = book.tracks[index + 1]
   player.position = startOf(book, index + 1)
   keep(book.id, { position: player.position })
@@ -213,6 +223,7 @@ function finished() {
   keep(book.id, { finished: true, position: book.duration, lastPlayed: Date.now() / 1000 })
   close()
   announce()
+  copies.now(book)
 }
 
 /** Finds the PC again after a lost connection, and carries on from the same place. */
@@ -256,6 +267,8 @@ function writePlace(force) {
   if (!player.book || settling) return
   const now = Date.now(), { book, position } = player
   if (force || now - savedAt >= 5000) { savedAt = now; keep(book.id, { position, lastPlayed: now / 1000 }) }
+  if (force) copies.now(book)
+  else copies.soon(book)
   if (force || now - reportedAt >= 10000) {
     reportedAt = now
     const at = locate(book, position)
@@ -269,8 +282,14 @@ setInterval(() => { if (player.playing && document.visibilityState === 'visible'
 el.addEventListener('ended', () => { if (player.playing) next() })
 const ready = () => {
   if (el.readyState < 1) return
-  if (settling && Math.abs(el.currentTime - wanted) > 1.5 && wanted) { el.currentTime = wanted; wanted = 0; return }
-  wanted = 0
+  if (settling && wanted !== null && Math.abs(el.currentTime - wanted) > 2) {
+    // Never take a file that opened at its start for the listener's place.
+    if (el.seeking) return
+    if (++tries > 6) return recover()
+    el.currentTime = wanted
+    return
+  }
+  wanted = null
   if (el.seeking || el.readyState < 3) return
   if (settling || player.loading) { settling = player.loading = false; announce() }
 }
@@ -295,7 +314,7 @@ try {
     if (navigator.audioSession.state === 'active' && resumeWhenBack && el.paused) play()
   })
 } catch {}
-const saveNow = () => { if (player.playing) writePlace(true) }
+const saveNow = () => { if (player.playing) writePlace(true); else copies.now(player.book) }
 document.addEventListener('visibilitychange', saveNow)
 addEventListener('pagehide', saveNow)
 
