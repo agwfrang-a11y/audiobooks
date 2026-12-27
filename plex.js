@@ -111,7 +111,8 @@ export async function library(section) {
       if (!page.Metadata?.length || found.length >= (page.totalSize ?? 0)) return found
     }
   }
-  const [albums, files] = await Promise.all([all(9), all(10)])
+  const [albums, files, sections] = await Promise.all([all(9), all(10), get('/library/sections')])
+  const roots = (sections.Directory?.find(s => s.key === section)?.Location ?? []).map(l => pieces(l.path))
   const byAlbum = Map.groupBy ? Map.groupBy(files, f => f.parentRatingKey) : files.reduce((m, f) => m.set(f.parentRatingKey, [...m.get(f.parentRatingKey) ?? [], f]), new Map())
   return albums.map(a => {
     const tracks = (byAlbum.get(a.ratingKey) ?? []).filter(f => f.Media?.[0]?.Part?.[0]).map(f => {
@@ -124,10 +125,29 @@ export async function library(section) {
     }).sort((x, y) => x.disc - y.disc || x.number - y.number || x.key.localeCompare(y.key))
     return {
       id: a.ratingKey, title: a.title, sortTitle: a.titleSort ?? a.title, author: a.parentTitle ?? 'Unknown author', year: a.year ?? null,
+      path: inside(roots, pieces(byAlbum.get(a.ratingKey)?.find(f => f.ratingKey === tracks[0]?.id)?.Media[0].Part[0].file ?? '')),
       summary: a.summary ?? '', thumb: a.thumb ?? a.parentThumb ?? null, addedAt: a.addedAt ?? 0, tracks, duration: tracks.reduce((s, t) => s + t.duration, 0)
     }
   }).filter(b => b.tracks.length)
 }
+const pieces = path => path.split(/[\\/]+/).filter(Boolean)
+/** Where a file is kept, counted from the library's own folder. */
+const inside = (roots, path) => path.slice(Math.max(0, ...roots.filter(r => r.every((p, i) => p.toLowerCase() === path[i]?.toLowerCase())).map(r => r.length)))
+
+/** Corrects a book in Plex itself, so that every Plex app shows it, and Plex will not change it back. */
+export async function rename(book, { title, author, wrongBook }) {
+  const put = async (path, query) => {
+    const answer = await fetch(at(path, query), { method: 'PUT', signal: AbortSignal.timeout(60000) })
+    if (!answer.ok) throw new Problem('answer', `Plex answered with error ${answer.status}.`)
+  }
+  const sortTitle = title.replace(/^(the|an?)\s+(?=\S)/i, '')
+  // The description and year came with the wrong name, so they go too.
+  const rest = wrongBook ? { 'summary.value': '', 'summary.locked': 1, 'originallyAvailableAt.value': '', 'originallyAvailableAt.locked': 1, 'year.value': 0, 'year.locked': 1 } : {}
+  await put(`/library/metadata/${book.id}`, { 'title.value': title, 'title.locked': 1, 'titleSort.value': sortTitle, 'titleSort.locked': 1, ...rest })
+  if (author && author !== book.author) await put(`/library/sections/${read('section').key}/all`, { type: 9, id: book.id, 'artist.title.value': author })
+  Object.assign(book, { title, sortTitle, author: author || book.author }, wrongBook ? { summary: '', year: null } : {})
+}
+
 // What an iPhone opens itself. Plex converts the rest while they play.
 const kinds = { mp3: 'audio/mpeg', mp4: 'audio/mp4', m4a: 'audio/mp4', m4b: 'audio/mp4', aac: 'audio/aac', adts: 'audio/aac', flac: 'audio/flac', wav: 'audio/wav', aiff: 'audio/aiff' }
 const codecs = new Set(['mp3', 'aac', 'he-aac', 'alac', 'flac', 'pcm', ''])

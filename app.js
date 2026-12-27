@@ -3,6 +3,7 @@ import * as store from './store.js'
 import * as plex from './plex.js'
 import * as p from './player.js'
 import * as copies from './places.js'
+import * as titles from './titles.js'
 import { clock, long, capital, chapterAt, placeText, fallbackColor, leadingColor, css } from './text.js'
 
 const { player } = p, { progress, started, read, write } = store
@@ -101,7 +102,7 @@ const screens = {
       <button class="square" data-do="settings" aria-label="Settings">${icon('settings')}</button></header>
     <div class="pad"><input id="search" type="search" placeholder="Find a title or author" aria-label="Find a title or author" autocomplete="off" autocorrect="off" enterkeyhint="search" value="${esc(search)}"></div>
     <div class="filters">${Object.keys(fits).map(f => `<button data-do="filter" data-id="${f}" aria-pressed="${f === view.filter}">${f}</button>`).join('')}</div>
-    ${signInButton()}<div id="shelf">${shelf()}</div>`,
+    ${signInButton()}${doubts().length ? `<a class="tip" href="#/titles"><span>${doubts().length === 1 ? '1 book may have the wrong title' : `${doubts().length} books may have the wrong title`}</span><b>Check</b></a>` : ''}<div id="shelf">${shelf()}</div>`,
 
   book: id => {
     const b = find(id)
@@ -120,12 +121,72 @@ const screens = {
         <div class="score">${extra.ratings ? `<strong>${extra.score.toFixed(1)}</strong><span><span class="stars" style="--share:${extra.score * 20}%" aria-hidden="true">★★★★★</span><small>${extra.ratings.toLocaleString()} ${extra.ratings === 1 ? 'rating' : 'ratings'} on Open Library</small></span>` : ''}
           <a class="pill" href="${esc(plex.goodreads(b))}" target="_blank" rel="noopener">${icon('out')}Goodreads</a></div>
         <dl>${fact('First published', year)}${fact('Format', format(b))}${fact('Plays from', store.saved.has(id) ? 'This phone' : 'Your PC')}${fact('Your place', started(id) ? capital(placeText(p.placeIn(b), chapters)) : prog.finished ? 'Finished' : 'Not started')}</dl>
+        <a class="rename" href="#/titles/${id}">Change title or author</a>
         <h2>Chapters</h2>
         ${chapters.map((c, i) => chapterRow(c, i, started(id) && i === here, 'chapter', id)).join('')}
       </div>`
   }
 }
 const known = {}
+const doubts = () => titles.doubtful(books, read('titlesFine', []))
+let fixing = []
+screens.titles = id => {
+  fixing = id ? [find(id)].filter(Boolean) : doubts()
+  const many = fixing.length > 1
+  return `<header class="library-top fix-top"><button class="nav" data-do="back">${icon('back')}Back</button></header>
+    <div class="pad"><h1>${id ? 'Change title' : 'Check titles'}</h1>
+    <p class="soft">${id ? '' : 'Compare each title with its cover, and correct it if you need to. '}Saving changes the name in Plex, so your other Plex apps show it too.</p></div>
+    ${fixing.map(b => `<form class="fix" data-id="${b.id}">${cover(b)}<div>
+      <small>Plex calls it ${esc(b.title)}, by ${esc(b.author)}</small>
+      <label>Title<input name="title" value="${id ? esc(b.title) : ''}" placeholder="Looking…" autocomplete="off"></label>
+      <label>Author<input name="author" value="${id ? esc(b.author) : ''}" autocomplete="off"></label>
+      <div class="chips"></div><p role="status"></p>
+      <div class="fix-acts"><button class="save">Save</button>${id ? '' : `<button type="button" class="plain" data-do="title-fine" data-id="${b.id}">Keep Plex's title</button>`}</div></div></form>`).join('') || '<p class="pad">Every title looks right.</p>'}
+    ${many ? `<div class="pad"><button class="big save-all" data-do="save-titles">Save all ${fixing.length} titles</button></div>` : ''}`
+}
+/** Fills in the likely names, a few books at a time, without touching what has been typed. */
+async function fillTitles(single) {
+  const waiting = [...fixing]
+  const one = async () => {
+    for (let b; (b = waiting.shift());) {
+      const list = await titles.suggest(books, b), form = page.querySelector(`.fix[data-id="${b.id}"]`)
+      if (!form) return
+      const { title, author } = form.elements
+      title.placeholder = list.length ? '' : 'Type the title on the cover'
+      if (!single && !title.value && document.activeElement !== title) { title.value = list[0]?.title ?? ''; author.value ||= list[0]?.author ?? '' }
+      const others = list.filter(x => x.title !== title.value)
+      form.querySelector('.chips').innerHTML = others.map(x => `<button type="button" data-do="use-title" data-title="${esc(x.title)}" data-author="${esc(x.author)}">Use “${esc(x.title)}”</button>`).join('')
+    }
+  }
+  await Promise.all([one(), one(), one(), one()])
+}
+async function saveTitle(form) {
+  const b = find(form.dataset.id), title = form.elements.title.value.trim(), author = form.elements.author.value.trim(), say = form.querySelector('[role=status]')
+  if (!title) { say.textContent = 'Type a title first.'; return false }
+  form.classList.add('saving')
+  say.textContent = 'Saving…'
+  // Remembered, because the last book to be corrected no longer shares its wrong title with another.
+  const wrong = read('wrongTitles', [])
+  if (titles.isShared(books, b) && !wrong.includes(b.title)) write('wrongTitles', [...wrong, b.title])
+  try {
+    await plex.rename(b, { title, author, wrongBook: read('wrongTitles', []).includes(b.title) && title !== b.title })
+    write('books', books)
+    form.innerHTML = `<p>✓ Saved as <b>${esc(b.title)}</b>, by ${esc(b.author)}</p>`
+    form.classList.add('done')
+    if (player.book === b) p.refreshNames()
+    draw()
+    return true
+  } catch (e) {
+    say.textContent = e instanceof plex.Problem ? `Not saved. ${e.message}` : "Not saved. Can't reach your PC."
+    return false
+  } finally { form.classList.remove('saving') }
+}
+document.addEventListener('submit', async e => {
+  if (!e.target.matches('.fix')) return
+  e.preventDefault()
+  document.activeElement?.blur()
+  if (await saveTitle(e.target) && route()[1]) history.back()
+})
 const signInButton = () => signInAgain ? '<div class="pad"><button class="row strong" data-do="sign-in-again">Sign in to Plex again</button></div>' : ''
 const chapterRow = (c, i, here, act, id = '') => `<button class="chapter${here ? ' here' : ''}" data-do="${act}" data-id="${id}" data-at="${c.start}"><span>${i + 1}</span><span>${esc(c.title)}</span><span>${here ? 'You are here' : clock(c.end - c.start)}</span></button>`
 
@@ -166,14 +227,16 @@ function draw() {
   if (name === 'player' && player.book) { if (!page.innerHTML) page.innerHTML = screens['']() }
   else {
     const typing = document.activeElement?.id === 'search'
-    if (typing && here === drawnRoute) $('shelf').innerHTML = shelf()
+    // Half-typed titles must not be drawn over.
+    if (name === 'titles' && here === drawnRoute && page.querySelector('.fix')) {}
+    else if (typing && here === drawnRoute) $('shelf').innerHTML = shelf()
     else {
       const shelfAt = page.querySelector('.shelf')?.scrollLeft
       page.innerHTML = (screens[name] ?? screens[''])(id)
       if (here === drawnRoute && shelfAt) page.querySelector('.shelf').scrollLeft = shelfAt
     }
   }
-  const b = player.book, tab = name === 'library' || name === 'book' ? 'library' : ''
+  const b = player.book, tab = name === 'library' || name === 'book' || name === 'titles' ? 'library' : ''
   if (name !== 'player') {
     bar.innerHTML = `${b && name ? `<div class="mini" style="background:${color(b)}"><button data-do="open-player">${cover(b)}<span><b>${esc(b.title)}</b><span class="chapter-line"></span></span></button><button class="round white" style="color:${color(b)}" data-do="toggle"></button></div>` : ''}
       <nav><a href="#/"${tab ? '' : ' aria-current="page"'}>${icon('listening')}Listening</a><a href="#/library"${tab ? ' aria-current="page"' : ''}>${icon('library')}Library</a></nav>`
@@ -253,6 +316,28 @@ sheet.addEventListener('close', () => { player.problem = null })
 // MARK: what the buttons do
 
 const acts = {
+  'use-title': (_, el) => { const f = el.closest('form').elements; f.title.value = el.dataset.title; if (el.dataset.author) f.author.value = el.dataset.author },
+  'title-fine': (id, el) => { const b = find(id); write('titlesFine', [...read('titlesFine', []), `${id}|${b.title}`]); el.closest('form').remove() },
+  'save-titles': async (_, el) => {
+    el.disabled = true
+    // Books that still have no title are left for the listener.
+    const forms = [...page.querySelectorAll('.fix:not(.done):not(.saving)')].filter(form => form.elements.title.value.trim())
+    // Plex can take ten seconds over an author, so four go at once. Books by one author go in turn, or Plex could add the author twice.
+    const groups = {}
+    for (const form of forms) (groups[form.elements.author.value.trim().toLowerCase()] ??= []).push(form)
+    const byAuthor = Object.values(groups)
+    let done = 0
+    const lane = async () => {
+      for (let group; group = byAuthor.shift();) for (const form of group) {
+        el.textContent = `Saving ${++done} of ${forms.length}…`
+        await saveTitle(form)
+      }
+    }
+    await Promise.all([lane(), lane(), lane(), lane()])
+    const rest = page.querySelectorAll('.fix:not(.done)').length
+    el.disabled = false
+    el.textContent = rest ? `${rest} still need a title` : 'All saved'
+  },
   toggle: () => p.toggle(), 'skip-back': () => p.skip(-30), 'skip-on': () => p.skip(30), notice: () => player.notice?.act(),
   'open-player': () => go('player'), back: () => history.length > 1 && drawnRoute ? history.back() : go('library'),
   start: id => { p.start(find(id)); go('player') }, listen: id => { p.start(find(id)); go('player') },
@@ -316,6 +401,7 @@ addEventListener('hashchange', () => {
   draw()
   scrollTo(0, name === 'book' ? 0 : scrolls[shownAt] ?? 0)
   if (name === 'book') lookUp(id)
+  if (name === 'titles') fillTitles(Boolean(id))
 })
 
 async function lookUp(id) {
@@ -416,7 +502,7 @@ function settle() {
   if (route()[0] === 'book') lookUp(route()[1])
 }
 
-if (route()[0] === 'player') history.replaceState(null, '', '#/')
+if (['player', 'titles'].includes(route()[0])) history.replaceState(null, '', '#/')
 if (section && books.length) settle()
 begin()
 // Asks the iPhone not to clear this app's storage when it wants room.

@@ -41,6 +41,8 @@ export function prepare(book) {
   announce()
 }
 
+export function refreshNames() { player.chapters = player.chapters.length > 1 ? player.chapters : plex.fileChapters(player.book); announce() }
+
 /** Leaves no book open, as after signing out. */
 export function clear() { close(); player.book = null; player.playing = false; player.position = 0 }
 
