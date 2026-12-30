@@ -9,7 +9,7 @@ import { hush, note } from './hush.js'
 import { chapterAt, placeText } from './text.js'
 
 const el = document.getElementById('audio')
-const LOOK_BACK = 10, HANDOVER = 0.3, FETCH_AHEAD = 90, BIGGEST_AHEAD = 150e6, FRESH = 10e3
+const LOOK_BACK = 10, HANDOVER = 0.3, FETCH_AHEAD = 90, BIGGEST_AHEAD = 150e6, FRESH = 10e3, LONGEST_SEARCH = 15 * 60e3
 
 export const player = { book: null, chapters: [], position: 0, playing: false, loading: false, sleepAt: null, notice: null, problem: null }
 let changed = () => {}
@@ -55,7 +55,7 @@ function findChapters(book) {
 export function refreshNames() { player.chapters = player.chapters.length > 1 ? player.chapters : plex.fileChapters(player.book); announce() }
 
 /** Leaves no book open, as after signing out. */
-export function clear() { hush.stop(); close(); player.book = null; player.playing = false; player.position = 0 }
+export function clear() { hush.stop(); pausedAt = 0; close(); player.book = null; player.playing = false; player.position = 0 }
 
 export function start(book) {
   if (player.book?.id === book.id) { if (!player.playing) play(); return }
@@ -153,7 +153,6 @@ function close() {
   el.load()
   if (blobUrl) URL.revokeObjectURL(blobUrl)
   blobUrl = openBlob = openId = null
-  pausedAt = 0
 }
 /** Lets go of the file of a paused book, with its connection to the PC. Play opens it again. */
 function letGo() {
@@ -303,11 +302,14 @@ function finished() {
 }
 
 /** Finds the PC again after a lost connection, and carries on from the same place. */
+let lostAt = 0
 async function recover() {
   const mine = ++opening
   settling = player.loading = true
   note('finding the PC again')
-  if (++failures > 6) {
+  if (!failures++) lostAt = Date.now()
+  // A place with no signal can last a while. The headset or the screen can stop the search.
+  if (failures > 6 && Date.now() - lostAt > LONGEST_SEARCH) {
     close()
     pausedAt = Date.now()
     player.playing = false
@@ -315,12 +317,18 @@ async function recover() {
     return announce()
   }
   changed()
-  const wait = failures > 1 ? Math.min(20, 2 ** (failures - 1)) * 1000 : 0
+  const wait = failures > 1 ? Math.min(30, 2 ** (failures - 1)) * 1000 : 0
   playedAt = Date.now() + wait
   if (wait) await new Promise(r => setTimeout(r, wait))
   if (mine !== opening) return
-  await plex.connect().catch(() => {})
-  if (mine === opening) load(player.position)
+  const how = await plex.connect().then(plex.way, e => `not found: ${e.message}`)
+  if (mine !== opening) return
+  note(`PC ${how}`)
+  if (failures > 1 && plex.connected()) {
+    note(`the book's file: ${await plex.check(player.book.tracks[locate(player.book, player.position).track])}`)
+    if (mine !== opening) return
+  }
+  load(player.position)
 }
 
 // MARK: keeping track
@@ -388,7 +396,15 @@ const ready = () => {
   if (settling || player.loading) { settling = player.loading = false; announce() }
 }
 for (const name of ['loadedmetadata', 'seeked', 'canplay', 'playing']) el.addEventListener(name, ready)
-el.addEventListener('playing', () => { playedAt = Date.now(); note('sound'); clearTimeout(stallTimer); pace(); buttons(); announce() })
+el.addEventListener('playing', () => {
+  if (!player.playing) {
+    // The phone started the book by itself, as it can after a call. After a pause by the listener it must stay quiet.
+    note('the phone started the sound')
+    if (!stoppedByPhone) return el.pause()
+    player.playing = true
+    hush.start()
+  }
+  playedAt = Date.now(); note('sound'); clearTimeout(stallTimer); pace(); buttons(); announce() })
 el.addEventListener('waiting', () => {
   if (!player.playing) return
   player.loading = true
@@ -397,12 +413,13 @@ el.addEventListener('waiting', () => {
   clearTimeout(stallTimer)
   stallTimer = setTimeout(() => { if (player.playing && el.readyState < 3) recover() }, 15000)
 })
-el.addEventListener('error', () => { note(`error ${el.error?.code ?? ''}`); if (el.getAttribute('src') && player.book) player.playing ? recover() : close() })
+el.addEventListener('error', () => { note(`error ${el.error?.code ?? ''}`); if (el.getAttribute('src') && player.book) player.playing ? recover() : letGo() })
 // A phone call, or a headset switched off, pauses the sound without asking this page.
-let cutAt = 0
+let cutAt = 0, stoppedByPhone = false
 el.addEventListener('pause', () => {
   if (!player.playing || settling || el.ended || !el.getAttribute('src')) return
   note('the phone stopped the sound')
+  stoppedByPhone = true
   const call = navigator.audioSession?.state === 'interrupted'
   cutAt = Date.now()
   pause()
@@ -412,6 +429,7 @@ try {
   navigator.audioSession.addEventListener('statechange', () => {
     const { state } = navigator.audioSession
     note(`sound channel ${state}`)
+    // Some versions of iOS do not say.
     if (state === 'interrupted' && !player.playing && Date.now() - cutAt < 3000) resumeWhenBack = true
     if (state === 'active' && resumeWhenBack && !player.playing) play()
   })
@@ -440,6 +458,7 @@ function buttons() {
 /** To the iPhone the faint sound is something playing, so it can send "pause" when the headset is pressed to play. */
 function pressed(name) {
   note(`headset: ${name}`)
+  stoppedByPhone = false
   if (name === 'pause' && player.playing) pause()
   else if (!player.playing && (name === 'play' || Date.now() - pausedAt > 700)) play()
 }

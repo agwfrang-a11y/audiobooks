@@ -74,6 +74,19 @@ async function reach() {
 }
 function found(address) { base = lastBase = address; write('base', address) }
 export const connected = () => Boolean(base)
+/** How the PC was found, for the log. */
+export const way = () => { const c = server?.connections?.find(c => c.uri === base); return !c ? 'found' : c.relay ? "found through Plex's relay" : c.local ? 'found on the home network' : 'found over the internet' }
+/** Asks for the start of a file that would not play, to learn why. A key that Plex no longer takes is fetched again. */
+export async function check(track) {
+  try {
+    const answer = await fetch(at(track.key), { headers: { Range: 'bytes=0-1' }, signal: AbortSignal.timeout(8000) })
+    answer.body?.cancel()
+    if (answer.status !== 401 || fixed) return `answer ${answer.status}`
+    const now = (await servers()).find(s => s.clientIdentifier === server?.clientIdentifier)
+    if (now) { chooseServer(now); await connect() }
+    return 'key refused, new one fetched'
+  } catch (e) { return `no answer (${e.name})` }
+}
 const at = (path, query = {}) => `${base ?? lastBase}${path}?${new URLSearchParams({ ...query, 'X-Plex-Token': key ?? '', ...me })}`
 
 async function get(path, query = {}, options = {}, again = false) {

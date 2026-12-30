@@ -1,5 +1,5 @@
 // Lets the app open with no signal: keeps its own files, and every cover it has shown.
-const SHELL = 'shell-7', COVERS = 'covers-1'
+const SHELL = 'shell-8', COVERS = 'covers-1'
 const FILES = ['./', 'app.js', 'plex.js', 'player.js', 'hush.js', 'places.js', 'titles.js', 'store.js', 'text.js', 'style.css', 'icon-180.png', 'manifest.webmanifest']
 
 self.addEventListener('install', e => e.waitUntil(caches.open(SHELL).then(c => c.addAll(FILES)).then(() => self.skipWaiting())))
