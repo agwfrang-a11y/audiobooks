@@ -3,6 +3,7 @@ import * as store from './store.js'
 import * as plex from './plex.js'
 import * as p from './player.js'
 import * as copies from './places.js'
+import { log } from './hush.js'
 import * as titles from './titles.js'
 import { clock, long, capital, chapterAt, placeText, fallbackColor, leadingColor, css } from './text.js'
 
@@ -383,6 +384,8 @@ const acts = {
   'chapter-before': () => p.turnChapter(-1), 'chapter-after': () => p.turnChapter(1),
   'play-next': () => { write('playNext', !read('playNext', true)); acts.settings(); draw() },
   'stay-ready': () => { write('stayReady', !read('stayReady', true)); acts.settings() },
+  log: () => show('Headset log', `<p class="soft">What this phone did, newest first. It holds no book titles or account details.</p>${row('Copy it', 'copy-log', '', true)}<pre>${esc(log())}</pre>`),
+  'copy-log': async (_, el) => { try { await navigator.clipboard.writeText(log()); el.textContent = 'Copied' } catch { el.textContent = 'Not copied. Take a screenshot instead.' } },
   'look-back': () => { write('lookBack', !read('lookBack', true)); acts.settings() },
   toggle: () => p.toggle(), 'skip-back': () => p.skip(-30), 'skip-on': () => p.skip(30), notice: () => player.notice?.act(),
   'open-player': () => go('player'), back: () => history.length > 1 && drawnRoute ? history.back() : go('library'),
@@ -410,7 +413,7 @@ const acts = {
   bookmarks: () => show('Bookmarks', row('Add a bookmark here', 'bookmark', '', true) + progress(player.book.id).bookmarks.map(b => `<div class="mark"><button class="row" data-do="jump" data-at="${b}">${capital(placeText(b, player.chapters))}</button><button class="plain" data-do="unmark" data-id="${b}">Remove</button></div>`).join('')),
   bookmark: () => { p.bookmark(); acts.bookmarks() },
   unmark: x => { store.keep(player.book.id, { bookmarks: progress(player.book.id).bookmarks.filter(b => b !== Number(x)) }); acts.bookmarks(); live() },
-  settings: () => show('Settings', `<p>Plex server: <b>${esc(plex.serverName() ?? 'None')}</b><br>Library: <b>${esc(section?.title ?? 'None')}</b></p>` + row(`Go back 10 seconds after a pause: ${read('lookBack', true) ? 'On' : 'Off'}`, 'look-back') + row(`Start the next favourite when a book ends: ${read('playNext', true) ? 'On' : 'Off'}`, 'play-next') + row(`Headset play button with the screen off: ${read('stayReady', true) ? 'On' : 'Off'}`, 'stay-ready') + row('Look for new books', 'reload') + row('Change library', 'change-library') + row('Sign out', 'ask-sign-out') + `<p class="soft">${copies.copy.savedAt ? `Your places are kept on this phone and in Plex. Last copied to Plex ${new Date(copies.copy.savedAt).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}.` : 'Your places are kept on this phone. They have not been copied to Plex yet.'} Plex keeps them in a playlist called "Audiobooks app (keeps your places)", so please leave that there.</p>`),
+  settings: () => show('Settings', `<p>Plex server: <b>${esc(plex.serverName() ?? 'None')}</b><br>Library: <b>${esc(section?.title ?? 'None')}</b></p>` + row(`Go back 10 seconds after a pause: ${read('lookBack', true) ? 'On' : 'Off'}`, 'look-back') + row(`Start the next favourite when a book ends: ${read('playNext', true) ? 'On' : 'Off'}`, 'play-next') + row(`Headset play button with the screen off: ${read('stayReady', true) ? 'On' : 'Off'}`, 'stay-ready') + row('Look for new books', 'reload') + row('Change library', 'change-library') + row('Headset log', 'log') + row('Sign out', 'ask-sign-out') + `<p class="soft">${copies.copy.savedAt ? `Your places are kept on this phone and in Plex. Last copied to Plex ${new Date(copies.copy.savedAt).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}.` : 'Your places are kept on this phone. They have not been copied to Plex yet.'} Plex keeps them in a playlist called "Audiobooks app (keeps your places)", so please leave that there.</p>`),
   reload: () => { sheet.close(); refresh() },
   'change-library': () => { sheet.close(); section = null; begin() },
   'ask-sign-out': () => ask('Sign out of Plex?', 'Your places in books are kept.', 'Sign out', acts['sign-out']),

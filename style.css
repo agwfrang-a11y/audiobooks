@@ -159,6 +159,7 @@ dialog::backdrop { background: rgb(0 0 0 / .45) }
 dialog header { display: flex; justify-content: space-between; align-items: center; padding: 10px 20px; border-bottom: .5px solid var(--rule) }
 .sheet-body { overflow-y: auto; padding: 4px 20px 16px; overscroll-behavior: contain }
 .row { width: 100%; min-height: 52px; font-size: 20px; border-bottom: .5px solid var(--rule) }
+pre { font: 13px/1.5 ui-monospace, monospace; white-space: pre-wrap; margin: 12px 0 0 }
 .strong { font-weight: 800 }
 .mark { display: flex; border-bottom: .5px solid var(--rule) }
 .mark .row { border: 0 }

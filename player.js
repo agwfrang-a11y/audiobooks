@@ -5,10 +5,11 @@
 import { progress, started, keep, startOf, locate, localFile, read } from './store.js'
 import * as plex from './plex.js'
 import * as copies from './places.js'
+import { hush, note } from './hush.js'
 import { chapterAt, placeText } from './text.js'
 
 const el = document.getElementById('audio')
-const LOOK_BACK = 10, HANDOVER = 0.3, FETCH_AHEAD = 90, BIGGEST_AHEAD = 150e6, LONGEST_HOLD = 60 * 60e3
+const LOOK_BACK = 10, HANDOVER = 0.3, FETCH_AHEAD = 90, BIGGEST_AHEAD = 150e6, FRESH = 10e3
 
 export const player = { book: null, chapters: [], position: 0, playing: false, loading: false, sleepAt: null, notice: null, problem: null }
 let changed = () => {}
@@ -24,8 +25,7 @@ let ahead = null         // the next file, already fetched
 let blobUrl = null
 let failures = 0, savedAt = 0, reportedAt = 0, lastTick = 0, noticeTimer, stallTimer
 let resumeWhenBack = false
-let openBlob = null     // the open file, when it is held in memory
-let held = false        // silence is playing in place of a paused book
+let openBlob = null, openId = null   // the open file, when it is held in memory
 let pausedAt = 0
 let chosen = false       // the listener moved to this place while paused, so play starts exactly there
 
@@ -55,7 +55,7 @@ function findChapters(book) {
 export function refreshNames() { player.chapters = player.chapters.length > 1 ? player.chapters : plex.fileChapters(player.book); announce() }
 
 /** Leaves no book open, as after signing out. */
-export function clear() { close(); player.book = null; player.playing = false; player.position = 0 }
+export function clear() { hush.stop(); close(); player.book = null; player.playing = false; player.position = 0 }
 
 export function start(book) {
   if (player.book?.id === book.id) { if (!player.playing) play(); return }
@@ -74,12 +74,15 @@ export function play() {
   if (!book) return
   player.problem = null
   player.playing = true
-  lastTick = Date.now()
+  hush.start()
+  lastTick = playedAt = Date.now()
+  note(pausedAt ? `play, ${Math.round((lastTick - pausedAt) / 1000)} s after the pause` : 'play')
   if (progress(book.id).finished) { keep(book.id, { finished: false, position: 0 }); player.position = 0; close() }
   const back = chosen ? 0 : lookBack(book, player.position, player.chapters)
   chosen = false
   if (back) player.position -= back
-  if (held || !el.getAttribute('src')) load(player.position)
+  // An iPhone takes the sound channel away from a file that has been paused for a while, so it is opened afresh.
+  if (!el.getAttribute('src') || (pausedAt && lastTick - pausedAt > FRESH)) load(player.position)
   else {
     if (back) move(player.position)
     sound()
@@ -90,46 +93,15 @@ export function play() {
 /** How much to hear again after a pause, to pick up the thread. It never goes into an earlier chapter. */
 const lookBack = (book, position, chapters) => read('lookBack', true) && started(book.id) ? Math.max(0, Math.min(LOOK_BACK, position - chapters[chapterAt(chapters, position)].start)) : 0
 
-export function pause(stay = true) {
+export function pause() {
   const was = player.playing
   player.playing = false
   resumeWhenBack = false
   clearTimeout(stallTimer)
-  if (was) { writePlace(true); pausedAt = Date.now() }
-  // Silence takes over straight from the book: a stop in between could already let the phone sleep.
-  if (!stay || !hold()) el.pause()
+  el.pause()
+  if (was) { writePlace(true); pausedAt = Date.now(); note('pause') }
   announce()
 }
-
-/** An iPhone puts a silent app to sleep seconds after its screen goes off, and then play on a headset cannot reach it.
- *  So a book paused with the screen off gives way to silence in the same audio element, for up to an hour. */
-function hold() {
-  if (player.playing || !document.hidden || !pausedAt || Date.now() - pausedAt > LONGEST_HOLD || !read('stayReady', true)) return false
-  opening++
-  held = true
-  settling = player.loading = false
-  if (el.src === silence) return true
-  el.loop = true
-  el.src = silence ??= URL.createObjectURL(quiet())
-  el.defaultPlaybackRate = el.playbackRate = 1
-  el.play().catch(() => {})
-  return true
-}
-let silence = null
-/** Half a minute of sound far too faint to hear. */
-function quiet() {
-  const rate = 8000, count = rate * 30, v = new DataView(new ArrayBuffer(44 + count * 2)), text = (at, s) => [...s].forEach((c, i) => v.setUint8(at + i, c.charCodeAt(0)))
-  text(0, 'RIFF'); v.setUint32(4, 36 + count * 2, true); text(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true)
-  v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); text(36, 'data'); v.setUint32(40, count * 2, true)
-  for (let i = 0; i < count; i += 40) v.setInt16(44 + i * 2, 1, true)
-  return new Blob([v], { type: 'audio/wav' })
-}
-/** To the iPhone the silence is something playing, so it sends "pause" when the headset is pressed to play. */
-const pauseOrPlay = () => {
-  if (!held || player.playing) pause()
-  else if (Date.now() - pausedAt > 700) play()
-}
-
 
 export const skip = seconds => move(player.position + seconds)
 
@@ -180,9 +152,16 @@ function close() {
   el.removeAttribute('src')
   el.load()
   if (blobUrl) URL.revokeObjectURL(blobUrl)
-  blobUrl = openBlob = null
-  held = false
+  blobUrl = openBlob = openId = null
   pausedAt = 0
+}
+/** Lets go of the file of a paused book, with its connection to the PC. Play opens it again. */
+function letGo() {
+  opening++
+  settling = player.loading = false
+  el.removeAttribute('src')
+  el.load()
+  note('file closed')
 }
 
 function move(target) {
@@ -190,8 +169,7 @@ function move(target) {
   player.position = place
   chosen = !player.playing
   keep(book.id, { position: place, finished: false, lastPlayed: Date.now() / 1000 })
-  if (held && !player.playing) return announce()
-  if (!held && el.getAttribute('src') && goal.track === index) {
+  if (el.getAttribute('src') && goal.track === index) {
     settling = true
     wanted = goal.offset
     tries = 0
@@ -205,7 +183,7 @@ async function load(place) {
   settling = true
   player.loading = true
   // The current file keeps the sound channel open until the new one is ready to take over.
-  let blob = ahead?.track === track.id ? ahead.blob : held && goal.track === index ? openBlob : null
+  let blob = ahead?.track === track.id ? ahead.blob : openId === track.id ? openBlob : null
   if (!blob) {
     blob = await localFile(book, track)
     if (mine !== opening) return
@@ -220,9 +198,10 @@ async function load(place) {
 /** Opens a file in the audio element at once, with no waiting, as a locked phone requires. */
 function put(track, offset, what) {
   const old = blobUrl
-  held = false
   openBlob = what instanceof Blob ? what : null
+  openId = player.book.tracks[track].id
   blobUrl = openBlob && URL.createObjectURL(openBlob)
+  note(`opening ${openBlob ? 'from memory' : 'from the PC'}`)
   index = track
   settling = true
   forgetAhead()
@@ -246,8 +225,9 @@ function pace() {
 
 function sound() {
   el.play().then(pace).catch(e => {
+    note(`play refused: ${e.name}`)
     if (e.name === 'AbortError') return
-    if (e.name === 'NotAllowedError') { player.playing = player.loading = false; announce() }
+    if (e.name === 'NotAllowedError') { pausedAt = Date.now(); player.playing = player.loading = false; announce() }
   })
 }
 
@@ -314,6 +294,7 @@ async function fetchAhead() {
 function finished() {
   const { book } = player
   player.playing = false
+  hush.stop()
   player.position = book.duration
   keep(book.id, { finished: true, position: book.duration, lastPlayed: Date.now() / 1000 })
   close()
@@ -325,14 +306,18 @@ function finished() {
 async function recover() {
   const mine = ++opening
   settling = player.loading = true
+  note('finding the PC again')
   if (++failures > 6) {
     close()
+    pausedAt = Date.now()
     player.playing = false
     player.problem = 'Lost the connection to your PC. Your place is saved.'
     return announce()
   }
   changed()
-  if (failures > 1) await new Promise(r => setTimeout(r, Math.min(20, 2 ** (failures - 1)) * 1000))
+  const wait = failures > 1 ? Math.min(20, 2 ** (failures - 1)) * 1000 : 0
+  playedAt = Date.now() + wait
+  if (wait) await new Promise(r => setTimeout(r, wait))
   if (mine !== opening) return
   await plex.connect().catch(() => {})
   if (mine === opening) load(player.position)
@@ -343,17 +328,11 @@ async function recover() {
 function tick() {
   const now = Date.now(), passed = Math.min(2, (now - lastTick) / 1000), { book } = player
   lastTick = now
-  if (held) {
-    if (player.playing) return
-    // Safari can go back to saying "playing" by itself once it hears the silence.
-    if (media && media.playbackState !== 'paused') media.playbackState = 'paused'
-    if (now - pausedAt > LONGEST_HOLD) el.pause()
-    return
-  }
   if (!player.playing || settling || !book || el.paused) return
   const time = el.currentTime, length = book.tracks[index].duration, before = chapter(), start = startOf(book, index)
   // The file went round to its start: it was let go a moment too late.
   if (el.loop && time < 2 && player.position - start > length - 3) return next()
+  if (start + time > player.position) playedAt = now
   player.position = Math.min(book.duration, start + time)
   failures = 0
   const end = Number.isFinite(el.duration) ? el.duration : length
@@ -363,6 +342,19 @@ function tick() {
   writePlace(false)
   if (chapter() !== before) announce()
   else changed()
+}
+
+let playedAt = 0
+/** Called every second or so by the faint sound, even while the screen is off. */
+hush.beat = () => {
+  const now = Date.now(), state = player.playing ? 'playing' : 'paused'
+  // Safari can change this by itself when it hears the faint sound.
+  if (media && media.playbackState !== state) media.playbackState = state
+  if (player.playing) {
+    // Nothing heard for a while, though nothing has complained either.
+    if (now - playedAt > 12e3) { playedAt = now; note('no sound yet'); recover() }
+  } else if (now - pausedAt > hush.LONGEST) { hush.stop(); announce() }
+  else if (now - pausedAt > FRESH && document.hidden && el.getAttribute('src')) letGo()
 }
 
 function writePlace(force) {
@@ -383,7 +375,7 @@ el.addEventListener('timeupdate', tick)
 setInterval(() => { if (player.playing && document.visibilityState === 'visible') tick() }, 100)
 el.addEventListener('ended', () => { if (player.playing) next() })
 const ready = () => {
-  if (held || el.readyState < 1) return
+  if (el.readyState < 1) return
   if (settling && wanted !== null && Math.abs(el.currentTime - wanted) > 2) {
     // Never take a file that opened at its start for the listener's place.
     if (el.seeking) return
@@ -396,44 +388,37 @@ const ready = () => {
   if (settling || player.loading) { settling = player.loading = false; announce() }
 }
 for (const name of ['loadedmetadata', 'seeked', 'canplay', 'playing']) el.addEventListener(name, ready)
-el.addEventListener('playing', () => { clearTimeout(stallTimer); if (!held) pace(); buttons(); announce() })
+el.addEventListener('playing', () => { playedAt = Date.now(); note('sound'); clearTimeout(stallTimer); pace(); buttons(); announce() })
 el.addEventListener('waiting', () => {
-  if (held || !player.playing) return
+  if (!player.playing) return
   player.loading = true
+  note('waiting for the PC')
   changed()
   clearTimeout(stallTimer)
   stallTimer = setTimeout(() => { if (player.playing && el.readyState < 3) recover() }, 15000)
 })
-el.addEventListener('error', () => { if (!held && el.getAttribute('src') && player.book) player.playing ? recover() : close() })
+el.addEventListener('error', () => { note(`error ${el.error?.code ?? ''}`); if (el.getAttribute('src') && player.book) player.playing ? recover() : close() })
 // A phone call, or a headset switched off, pauses the sound without asking this page.
 let cutAt = 0
 el.addEventListener('pause', () => {
-  if (held || !player.playing || settling || el.ended || !el.getAttribute('src')) return
-  cutAt = Date.now()
+  if (!player.playing || settling || el.ended || !el.getAttribute('src')) return
+  note('the phone stopped the sound')
   const call = navigator.audioSession?.state === 'interrupted'
-  pause(!call)
+  cutAt = Date.now()
+  pause()
   resumeWhenBack = call
 })
 try {
   navigator.audioSession.addEventListener('statechange', () => {
     const { state } = navigator.audioSession
+    note(`sound channel ${state}`)
     if (state === 'interrupted' && !player.playing && Date.now() - cutAt < 3000) resumeWhenBack = true
-    if (state !== 'active' || player.playing) return
-    if (resumeWhenBack) play()
-    else if (held && el.paused && Date.now() - pausedAt < LONGEST_HOLD) el.play().catch(() => {})
+    if (state === 'active' && resumeWhenBack && !player.playing) play()
   })
 } catch {}
 const saveNow = () => { if (player.playing) writePlace(true); else copies.now(player.book) }
 document.addEventListener('visibilitychange', saveNow)
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden) { hold(); announce() }
-  else if (held && !player.playing) {
-    // Puts the book back in place of the silence.
-    if (openBlob && locate(player.book, player.position).track === index) load(player.position)
-    else { const at = pausedAt; close(); pausedAt = at }
-    announce()
-  }
-})
+document.addEventListener('visibilitychange', () => note(document.hidden ? 'screen off' : 'screen on'))
 addEventListener('pagehide', saveNow)
 
 // MARK: lock screen and headset
@@ -443,8 +428,8 @@ const media = navigator.mediaSession
 function buttons() {
   if (!media) return
   const on = (name, act) => { try { media.setActionHandler(name, act) } catch {} }
-  on('play', play)
-  on('pause', pauseOrPlay)
+  on('play', () => pressed('play'))
+  on('pause', () => pressed('pause'))
   on('seekbackward', d => skip(-(d.seekOffset || 30)))
   on('seekforward', d => skip(d.seekOffset || 30))
   on('seekto', d => jump((chapter()?.start ?? 0) + d.seekTime))
@@ -452,18 +437,25 @@ function buttons() {
   on('nexttrack', null)
 }
 
+/** To the iPhone the faint sound is something playing, so it can send "pause" when the headset is pressed to play. */
+function pressed(name) {
+  note(`headset: ${name}`)
+  if (name === 'pause' && player.playing) pause()
+  else if (!player.playing && (name === 'play' || Date.now() - pausedAt > 700)) play()
+}
+
 function announce() {
   changed()
   const { book } = player
   if (!media || !book) return
   const c = chapter(), many = player.chapters.length > 1, art = plex.cover(book)
-  const title = (held && !player.playing ? 'Paused: ' : '') + (many ? c.title : book.title), artist = many ? book.title : book.author
+  const title = (hush.on && !player.playing ? 'Paused: ' : '') + (many ? c.title : book.title), artist = many ? book.title : book.author
   if (media.metadata?.title !== title || media.metadata?.artist !== artist || (art && !media.metadata.artwork.length)) {
     media.metadata = new MediaMetadata({ title, artist, album: book.title, artwork: art ? [{ src: art, sizes: '800x800', type: 'image/jpeg' }] : [] })
   }
   media.playbackState = player.playing ? 'playing' : 'paused'
   try {
     const duration = c.end - c.start
-    media.setPositionState({ duration, playbackRate: held && !player.playing ? 1e-4 : speed(), position: Math.min(duration, Math.max(0, player.position - c.start)) })
+    media.setPositionState({ duration, playbackRate: hush.on && !player.playing ? 1e-4 : speed(), position: Math.min(duration, Math.max(0, player.position - c.start)) })
   } catch {}
 }

@@ -2,7 +2,7 @@
 const prefix = 'audiobooks.'
 export const read = (name, or = null) => { try { return JSON.parse(localStorage.getItem(prefix + name)) ?? or } catch { return or } }
 // Copies of things that Plex can send again. They make way when the phone gives this app no more room.
-const spare = name => /^(books|info|colors|chapters\..*)$/.test(name)
+const spare = name => /^(books|info|colors|log|chapters\..*)$/.test(name)
 export function write(name, value) {
   const text = JSON.stringify(value)
   try { localStorage.setItem(prefix + name, text) } catch (e) {
